@@ -97,6 +97,19 @@ GA 支持：
 - **OpenAI 兼容接口** —— Chat Completions / Responses 形态的接口。
 - **Anthropic Claude 原生接口** —— Claude Messages API。
 
+#### Localhost LLM onboard
+
+如果本机已经启动 OpenAI 兼容的 LLM engine，`python assets/configure_mykey.py` 会在 onboard 时自动检测 localhost，调用 `/models` 获取可用模型，并把检测到的本地 API 作为可选 LLM 配置；默认选择返回列表中的第一个 model。当前覆盖常见默认端口：
+
+| 工具 | 默认地址 |
+|------|----------|
+| Parallax | `http://127.0.0.1:3001/v1` |
+| LM Studio | `http://127.0.0.1:1234/v1` |
+| Ollama | `http://127.0.0.1:11434/v1` |
+| vLLM | `http://127.0.0.1:8000/v1` |
+
+如果没有 `mykey.py` / `mykey.json`，所有前端启动时也会走同一套运行时兜底检测；检测成功后会用占位 API Key `dummy` 和第一个 model 自动创建 OpenAI 兼容配置。
+
 可选配置向导：
 
 ```bash

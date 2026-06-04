@@ -87,6 +87,21 @@ uv venv && uv pip install -e ".[ui]"
 
 > 💡 也可以运行交互式向导 `python assets/configure_mykey.py`，按提示选择厂商、填入 Key 即可自动生成 `mykey.py`。
 
+### 本地 LLM 自动检测
+
+如果你已经在本机启动了 OpenAI 兼容的 LLM 服务，配置向导会在 onboard 时自动检测 `localhost`，读取 `/models` 返回的模型列表，并把检测到的本地 API 放到模型厂商列表最前面。选择本地 API 时不需要真实 API Key，默认使用第一个检测到的 model。
+
+当前支持常见默认端口：
+
+| 工具 | 默认地址 |
+|------|----------|
+| Parallax | `http://127.0.0.1:3001/v1` |
+| LM Studio | `http://127.0.0.1:1234/v1` |
+| Ollama | `http://127.0.0.1:11434/v1` |
+| vLLM | `http://127.0.0.1:8000/v1` |
+
+如果没有 `mykey.py` / `mykey.json`，各前端启动时也会尝试自动检测 localhost OpenAI 兼容接口，检测成功即可直接使用。
+
 ### 配置示例
 
 **推荐首选：Claude 原生协议**：

@@ -5,6 +5,54 @@ _RESP_CACHE_KEY = str(uuid.uuid4())
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path: sys.path.append(_ROOT)
 
+LOCALHOST_OAI_BASES = [
+    'http://127.0.0.1:1234/v1',
+    'http://localhost:1234/v1',
+    'http://127.0.0.1:3001/v1',
+    'http://localhost:3001/v1',
+    'http://127.0.0.1:11434/v1',
+    'http://localhost:11434/v1',
+    'http://127.0.0.1:8000/v1',
+    'http://localhost:8000/v1',
+    'http://127.0.0.1:8080/v1',
+    'http://localhost:8080/v1',
+    'http://127.0.0.1:5000/v1',
+    'http://localhost:5000/v1',
+]
+
+def _detect_localhost_oai_config():
+    for base in LOCALHOST_OAI_BASES:
+        try:
+            resp = requests.get(
+                f'{base}/models',
+                headers={'Authorization': 'Bearer dummy', 'User-Agent': 'GenericAgent/1.0'},
+                timeout=1.2,
+                proxies={'http': None, 'https': None},
+            )
+            if resp.status_code >= 400:
+                continue
+            data = resp.json()
+            ids = sorted(set(m['id'] for m in data.get('data', []) if isinstance(m, dict) and m.get('id')))
+            if not ids:
+                continue
+            model = ids[0]
+            print(f'[Info] Detected localhost OpenAI-compatible API: {base} model={model}')
+            return {
+                'mixin_config': {'llm_nos': ['localhost-openai'], 'max_retries': 3, 'base_delay': 0.5},
+                'native_oai_config': {
+                    'name': 'localhost-openai',
+                    'apikey': 'dummy',
+                    'apibase': base,
+                    'model': model,
+                    'api_mode': 'chat_completions',
+                    'connect_timeout': 5,
+                    'read_timeout': 600,
+                },
+            }
+        except Exception:
+            continue
+    return None
+
 def _load_mykeys():
     global _mykey_path
     try:
@@ -16,16 +64,27 @@ def _load_mykeys():
     except SyntaxError as e:
         raise Exception(f'[ERROR] mykey.py has syntax error: {e}') from e
     p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mykey.json')
-    if not os.path.exists(p): raise Exception('[ERROR] mykey.py not found in sys.path and mykey.json not found. Run "python configure_mykey.py" or copy mykey_template.py to mykey.py and fill in your keys.')
+    if not os.path.exists(p):
+        local_cfg = _detect_localhost_oai_config()
+        if local_cfg:
+            _mykey_path = '<localhost-openai-auto-detected>'
+            return local_cfg
+        raise Exception('[ERROR] mykey.py not found in sys.path and mykey.json not found. Run "python configure_mykey.py" or copy mykey_template.py to mykey.py and fill in your keys.')
     with open(_mykey_path := p, encoding='utf-8') as f: return json.load(f)
 
 _mykey_path = _mykey_mtime = None
 def reload_mykeys():
     global _mykey_mtime
     try:
-        mt = os.stat(_mykey_path).st_mtime_ns if _mykey_path else -1
+        if _mykey_path and not os.path.exists(_mykey_path):
+            for cand in (os.path.join(_ROOT, 'mykey.py'), os.path.join(_ROOT, 'mykey.json')):
+                if os.path.exists(cand):
+                    _mykey_mtime = None
+                    break
+        mt = os.stat(_mykey_path).st_mtime_ns if _mykey_path and os.path.exists(_mykey_path) else -1
         if mt == _mykey_mtime: return globals().get('mykeys', {}), False
-        mk = _load_mykeys(); _mykey_mtime = os.stat(_mykey_path).st_mtime_ns
+        mk = _load_mykeys()
+        _mykey_mtime = os.stat(_mykey_path).st_mtime_ns if _mykey_path and os.path.exists(_mykey_path) else -1
         print(f'[Info] Load mykeys from {_mykey_path}')
         globals().update(mykeys=mk)
         return mk, True

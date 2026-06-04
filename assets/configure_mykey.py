@@ -13,6 +13,7 @@ import sys
 import re
 import shutil
 import json
+import urllib.error
 import urllib.request
 from datetime import datetime
 
@@ -25,6 +26,21 @@ C = {
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MYKPY_PATH = os.path.join(PROJECT_ROOT, 'mykey.py')
+
+LOCALHOST_OAI_BASES = [
+    'http://127.0.0.1:1234/v1',   # LM Studio
+    'http://localhost:1234/v1',
+    'http://127.0.0.1:3001/v1',   # Parallax
+    'http://localhost:3001/v1',
+    'http://127.0.0.1:11434/v1',  # Ollama OpenAI-compatible API
+    'http://localhost:11434/v1',
+    'http://127.0.0.1:8000/v1',   # vLLM / FastAPI examples
+    'http://localhost:8000/v1',
+    'http://127.0.0.1:8080/v1',   # llama.cpp server
+    'http://localhost:8080/v1',
+    'http://127.0.0.1:5000/v1',   # text-generation-webui / local proxies
+    'http://localhost:5000/v1',
+]
 
 # ── 模型厂商定义 ───────────────────────────────────────────────────────────
 
@@ -577,7 +593,12 @@ def ask_choice(prompt, choices, allow_multi=False, default=None):
     if allow_multi:
         print(f"{C['dim']}  (可多选，输入序号用逗号分隔，如: 1,3,5；输入 a 全选；回车跳过){C['reset']}")
     else:
-        print(f"{C['dim']}  (输入序号，如: 1){C['reset']}")
+        if default is not None:
+            default_idx = next((i for i, c in enumerate(choices, 1) if c.get('id') == default), None)
+            suffix = f"，回车默认 {default_idx}" if default_idx else "，回车使用默认"
+        else:
+            suffix = ""
+        print(f"{C['dim']}  (输入序号，如: 1{suffix}){C['reset']}")
     for i, c in enumerate(choices, 1):
         desc = c.get('desc', '')
         print(f"  {C['green']}{i}.{C['reset']} {C['bold']}{c['name']}{C['reset']}  {C['dim']}{desc}{C['reset']}")
@@ -646,6 +667,59 @@ def _get_proxy_handler():
             return urllib.request.ProxyHandler({'https': url, 'http': url})
     return None
 
+def _probe_openai_models_url(base, apikey='dummy', timeout=1.5, use_proxy=False):
+    """Probe an OpenAI-compatible /models endpoint and return model IDs."""
+    url = f"{base.rstrip('/')}/models"
+    headers = {'Authorization': f'Bearer {apikey or "dummy"}', 'User-Agent': 'GenericAgent/1.0'}
+    opener = urllib.request.build_opener(_get_proxy_handler()) if use_proxy and _get_proxy_handler() else urllib.request.build_opener()
+    req = urllib.request.Request(url, headers=headers, method='GET')
+    with opener.open(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode())
+    models = data.get('data', [])
+    return sorted(set(m['id'] for m in models if isinstance(m, dict) and m.get('id')))
+
+def detect_localhost_openai_providers():
+    """Detect localhost OpenAI-compatible engines and expose them as providers."""
+    found = []
+    seen_models = set()
+    print(f"\n  {C['dim']}🔍 正在自动检测 localhost OpenAI 兼容 LLM API...{C['reset']}", end='', flush=True)
+    for base in LOCALHOST_OAI_BASES:
+        try:
+            ids = _probe_openai_models_url(base, timeout=1.2, use_proxy=False)
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+            continue
+        if not ids:
+            continue
+        model_key = (base, tuple(ids))
+        if model_key in seen_models:
+            continue
+        seen_models.add(model_key)
+        model = ids[0]
+        host_label = base.replace('http://', '')
+        found.append({
+            'id': f"localhost_oai_{len(found) + 1}",
+            'name': f'Localhost OpenAI API ({host_label})',
+            'desc': f'检测到 {len(ids)} 个模型，默认 {model}',
+            'type': 'native_oai',
+            'detected_localhost': True,
+            'template': {
+                'name': 'localhost-openai',
+                'apikey': 'dummy',
+                'apibase': base,
+                'model': model,
+                'api_mode': 'chat_completions',
+                'connect_timeout': 5,
+                'read_timeout': 600,
+            },
+            'model_choices': ids,
+            'detected_models': ids,
+        })
+    if found:
+        print(f" {C['green']}✓ 发现 {len(found)} 个本地接口{C['reset']}")
+    else:
+        print(f" {C['dim']}未发现{C['reset']}")
+    return found
+
 def probe_models(provider, apikey, apibase=None):
     """调用 API 探测可用模型列表，返回模型 ID 列表或 None"""
     ptype = provider.get('type', 'native_oai')
@@ -663,7 +737,7 @@ def probe_models(provider, apikey, apibase=None):
         print(f" {C['dim']}(Anthropic 协议，探测可能失败){C['reset']}", end='', flush=True)
 
     opener = urllib.request.build_opener()
-    ph = _get_proxy_handler()
+    ph = None if provider.get('detected_localhost') else _get_proxy_handler()
     if ph:
         opener = urllib.request.build_opener(ph)
         print(f" {C['dim']}(via proxy){C['reset']}", end='', flush=True)
@@ -734,12 +808,16 @@ def configure_llm(provider):
 
     cfg = dict(provider['template'])
 
-    # API Key（密文输入）
-    cfg['apikey'] = ask_input(
-        f"API Key",
-        hint=provider.get('key_hint', ''),
-        secret=True,
-    )
+    # API Key（密文输入）。本地 OpenAI 兼容服务通常不需要真实 key。
+    if provider.get('detected_localhost'):
+        cfg['apikey'] = cfg.get('apikey') or 'dummy'
+        print(f"  {C['dim']}本地接口使用占位 API Key: {cfg['apikey']}{C['reset']}")
+    else:
+        cfg['apikey'] = ask_input(
+            f"API Key",
+            hint=provider.get('key_hint', ''),
+            secret=True,
+        )
 
     # 额外字段
     for field in provider.get('extra_fields', []):
@@ -762,12 +840,13 @@ def configure_llm(provider):
 
     # 模型选择
     manual_choice = {'id': '__manual__', 'name': '✏️ 手动输入模型名', 'desc': '自定义模型 ID，不依赖探测结果'}
-    model_list = probe_models(provider, cfg['apikey'], cfg.get('apibase'))
+    model_list = provider.get('detected_models') or probe_models(provider, cfg['apikey'], cfg.get('apibase'))
     if model_list:
         refresh_choice = {'id': '__refresh__', 'name': '🔄 重新探测'}
         choices = [refresh_choice, manual_choice] + [{'id': m, 'name': m} for m in model_list]
         while True:
-            picked = ask_choice("API 探测到以下可用模型（或手动输入）:", choices)
+            default_model = model_list[0] if provider.get('detected_localhost') else None
+            picked = ask_choice("API 探测到以下可用模型（或手动输入）:", choices, default=default_model)
             if picked == '__refresh__':
                 print(f"  {C['dim']}再次探测...{C['reset']}")
                 model_list = probe_models(provider, cfg['apikey'], cfg.get('apibase'))
@@ -816,20 +895,22 @@ def configure_llms():
     print(f"╚══════════════════════════════════════╝{C['reset']}")
     print(f"\n{C['dim']}  你可以配置最多 2 个模型组成故障转移 (Mixin) 列表。{C['reset']}")
 
+    providers = detect_localhost_openai_providers() + LLM_PROVIDERS
     all_cfgs = []
-    provider_id = ask_choice("选择模型厂商 (配置第 1 个模型):", LLM_PROVIDERS)
-    provider = next(p for p in LLM_PROVIDERS if p['id'] == provider_id)
+    default_provider = providers[0]['id'] if providers and providers[0].get('detected_localhost') else None
+    provider_id = ask_choice("选择模型厂商 (配置第 1 个模型):", providers, default=default_provider)
+    provider = next(p for p in providers if p['id'] == provider_id)
     cfg = configure_llm(provider)
     all_cfgs.append(cfg)
 
     if ask_yesno("再添加一个模型做故障转移？", default=False):
-        providers_ext = [{'id': '__stop__', 'name': '✓ 不需要备选了', 'desc': ''}] + LLM_PROVIDERS
+        providers_ext = [{'id': '__stop__', 'name': '✓ 不需要备选了', 'desc': ''}] + providers
         provider_id = ask_choice(
             "选择模型厂商 (配置第 2 个模型 — 或选「不需要备选了」跳过):",
             providers_ext
         )
         if provider_id != '__stop__':
-            provider = next(p for p in LLM_PROVIDERS if p['id'] == provider_id)
+            provider = next(p for p in providers if p['id'] == provider_id)
             cfg = configure_llm(provider)
             all_cfgs.append(cfg)
 

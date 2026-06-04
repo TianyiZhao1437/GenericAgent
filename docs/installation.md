@@ -97,6 +97,19 @@ GA supports:
 - **OpenAI-compatible** endpoints — Chat Completions / Responses shaped APIs.
 - **Anthropic Claude native** — Claude Messages API.
 
+#### Localhost LLM onboard
+
+If an OpenAI-compatible LLM engine is already running locally, `python assets/configure_mykey.py` detects localhost during onboard, calls `/models`, and offers the detected local API as an LLM option. The first returned model is selected by default. Common default endpoints are covered:
+
+| Tool | Default endpoint |
+|------|------------------|
+| Parallax | `http://127.0.0.1:3001/v1` |
+| LM Studio | `http://127.0.0.1:1234/v1` |
+| Ollama | `http://127.0.0.1:11434/v1` |
+| vLLM | `http://127.0.0.1:8000/v1` |
+
+If there is no `mykey.py` / `mykey.json`, all frontends also use the same runtime fallback detection. When detection succeeds, GA creates an OpenAI-compatible config with placeholder API key `dummy` and the first detected model.
+
 Optional helper:
 
 ```bash
